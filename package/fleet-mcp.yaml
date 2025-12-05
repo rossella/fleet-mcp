@@ -1,0 +1,202 @@
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cattle-mcp-system
+
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: fleet-mcp
+  namespace: cattle-mcp-system
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: fleet-mcp
+rules:
+  # Fleet resources
+  - apiGroups:
+      - fleet.cattle.io
+    resources:
+      - gitrepos
+      - bundles
+      - bundledeployments
+      - clusters
+      - clustergroups
+      - clusterregistrations
+      - clusterregistrationtokens
+      - contents
+      - imagescans
+      - gitreporestrictions
+      - bundlenamespacemappings
+    verbs:
+      - get
+      - list
+      - watch
+      - create
+      - update
+      - patch
+      - delete
+  # Fleet status subresources
+  - apiGroups:
+      - fleet.cattle.io
+    resources:
+      - gitrepos/status
+      - bundles/status
+      - bundledeployments/status
+      - clusters/status
+      - clustergroups/status
+    verbs:
+      - get
+      - list
+  # Events for diagnostics
+  - apiGroups:
+      - ""
+    resources:
+      - events
+    verbs:
+      - get
+      - list
+      - watch
+  # Namespaces for listing
+  - apiGroups:
+      - ""
+    resources:
+      - namespaces
+    verbs:
+      - get
+      - list
+  # Jobs for GitRepo diagnostics
+  - apiGroups:
+      - batch
+    resources:
+      - jobs
+    verbs:
+      - get
+      - list
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: fleet-mcp
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: fleet-mcp
+subjects:
+  - kind: ServiceAccount
+    name: fleet-mcp
+    namespace: cattle-mcp-system
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fleet-mcp
+  namespace: cattle-mcp-system
+  labels:
+    app: fleet-mcp
+spec:
+  type: ClusterIP
+  ports:
+    - port: 443
+      targetPort: 8080
+      protocol: TCP
+      name: https
+  selector:
+    app: fleet-mcp
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fleet-mcp
+  namespace: cattle-mcp-system
+  labels:
+    app: fleet-mcp
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: fleet-mcp
+  template:
+    metadata:
+      labels:
+        app: fleet-mcp
+    spec:
+      serviceAccountName: fleet-mcp
+      containers:
+        - name: fleet-mcp
+          image: rancher/fleet-mcp:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8080
+              name: http
+              protocol: TCP
+          env:
+            - name: PORT
+              value: "8080"
+            - name: HOST
+              value: "0.0.0.0"
+            - name: TLS_SECRET_NAME
+              value: "cattle-mcp-tls"
+            - name: TLS_CA_SECRET_NAME
+              value: "cattle-mcp-ca"
+            # Set to "true" for development without TLS
+            - name: INSECURE_SKIP_TLS
+              value: "false"
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          resources:
+            limits:
+              cpu: 500m
+              memory: 512Mi
+            requests:
+              cpu: 100m
+              memory: 128Mi
+          volumeMounts:
+            - name: tls
+              mountPath: /etc/fleet-mcp/tls
+              readOnly: true
+      volumes:
+        - name: tls
+          secret:
+            secretName: cattle-mcp-tls
+            optional: true
+
+---
+# TLS Certificate Secret (example - should be created by cert-manager or manually)
+# apiVersion: v1
+# kind: Secret
+# metadata:
+#   name: cattle-mcp-tls
+#   namespace: cattle-mcp-system
+# type: kubernetes.io/tls
+# data:
+#   tls.crt: <base64-encoded-cert>
+#   tls.key: <base64-encoded-key>
+
+---
+# CA Certificate Secret (example)
+# apiVersion: v1
+# kind: Secret
+# metadata:
+#   name: cattle-mcp-ca
+#   namespace: cattle-mcp-system
+# type: Opaque
+# data:
+#   ca.crt: <base64-encoded-ca-cert>
